@@ -448,31 +448,63 @@
   // ---------------------------------------------------------------------------
   // Render Recursive Tree Inspector
   // ---------------------------------------------------------------------------
-  function buildTreeNode(node, path, keyLabel, depth) {
+  function samePath(a, b) {
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) {
+      if (a[i] !== b[i]) return false;
+    }
+    return true;
+  }
+
+  function buildTreeNode(node, path, keyLabel, depth, filter) {
     const type = Integrity.getValueType(node);
     const pathStr = State.formatPath(path);
     const locked = Integrity.isPathLocked(path, store.lockedFields);
 
     if (type === 'object' || type === 'array') {
       const keys = type === 'array' ? node.map((_, i) => i) : Object.keys(node);
-      const isOpen = depth < 2 || (depth === 2 && keys.length <= 15);
+      const isCollection = Boolean(
+        filter && filter.allowed && type === 'array' && samePath(path, filter.colPath)
+      );
+      const visibleKeys = isCollection ? keys.filter((k) => filter.allowed.has(k)) : keys;
+      const isMatchRecord = Boolean(
+        filter &&
+          filter.allowed &&
+          path.length === filter.colPath.length + 1 &&
+          samePath(path.slice(0, -1), filter.colPath) &&
+          filter.allowed.has(path[path.length - 1])
+      );
+      const isOpen =
+        isCollection || isMatchRecord || depth < 2 || (depth === 2 && visibleKeys.length <= 15);
       const summary =
-        type === 'array' ? 'Array [' + keys.length + ']' : 'Object {' + keys.length + '}';
+        type === 'array'
+          ? isCollection
+            ? 'Array [' + visibleKeys.length + ' of ' + keys.length + ']'
+            : 'Array [' + keys.length + ']'
+          : 'Object {' + keys.length + '}';
 
       // Limit deep huge arrays initially for instant rendering
       const renderCap = 120;
       let childrenHtml = '';
-      const limit = Math.min(keys.length, renderCap);
-      for (let i = 0; i < limit; i++) {
-        const k = keys[i];
-        childrenHtml += buildTreeNode(node[k], path.concat(k), k, depth + 1);
+      if (isCollection) {
+        childrenHtml +=
+          '<div class="tree-notice">' +
+          (visibleKeys.length
+            ? 'Showing ' + visibleKeys.length + ' of ' + keys.length + ' records that match the filter.'
+            : 'No records match the current filter.') +
+          '</div>';
       }
-      if (keys.length > renderCap) {
+      const limit = Math.min(visibleKeys.length, renderCap);
+      for (let i = 0; i < limit; i++) {
+        const k = visibleKeys[i];
+        childrenHtml += buildTreeNode(node[k], path.concat(k), k, depth + 1, filter);
+      }
+      if (visibleKeys.length > renderCap) {
         childrenHtml +=
           '<div class="tree-notice">Showing first ' +
           renderCap +
           ' of ' +
-          keys.length +
+          visibleKeys.length +
           ' items in Tree Inspector. Use Reader or Table view for full paginated access.</div>';
       }
 
@@ -528,9 +560,15 @@
 
   function renderTreeView() {
     const stage = $('view-stage');
+    const col = State.getActiveCollection();
+    const colPath = State.getActiveCollectionPath();
+    const filtering = Boolean(store.searchQuery.trim()) && Array.isArray(col);
+    const filter = filtering
+      ? { colPath: colPath, allowed: new Set(getFilteredRecords().map((row) => row.index)) }
+      : null;
     stage.innerHTML =
       '<div class="tree-container">' +
-      buildTreeNode(store.workingData, [], '$ (root)', 0) +
+      buildTreeNode(store.workingData, [], '$ (root)', 0, filter) +
       '</div>';
   }
 

@@ -59,6 +59,11 @@
   box-sizing: border-box;
 }
 
+/* Author display values must not keep hidden panels in the layout. */
+[hidden] {
+  display: none !important;
+}
+
 body {
   margin: 0;
   background: var(--bg);
