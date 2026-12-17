@@ -1,15 +1,15 @@
 ---
-description: SafeJSON Studio constraints for client-side runtime, immutable data, field locks, and RTL typography
+description: Core architecture, data-integrity, and UI standards for SafeJSON Studio
 alwaysApply: true
 ---
 
 # SafeJSON Studio
 
-Do not change app behavior unless the task asks for it. Keep the site static: HTML5, CSS3, and vanilla JS only, with no bundler, framework, or build step. It must open on GitHub Pages and via `file://`.
+Do not change app behavior unless the task asks for it. Keep the site static: HTML5, CSS3, and vanilla JS only, with zero build step and zero npm runtime dependencies. It must open on GitHub Pages and via `file://`.
 
 ## Runtime
 
-Attach every module to `window.SafeJSON` and load it with a relative `<script defer src="src/js/...">`. Do not add `import`/`export`, npm packages, or absolute URLs that break offline or `file://` loads.
+Keep `sampleData.js`, `state.js`, `integrity.js`, and `app.js` on `window.SafeJSON`, loaded with relative `<script defer src="src/js/...">`. Do not add `import`/`export`; ES modules fail under `file://` CORS. No frameworks or bundlers. No external CDNs other than Google Fonts.
 
 ```js
 (function (global) {
@@ -21,11 +21,11 @@ Attach every module to `window.SafeJSON` and load it with a relative `<script de
 
 ## Data integrity
 
-`store.originalData` is the load snapshot. Never assign or mutate it after `loadDataset`. Edit only `store.workingData`, and only inside `State.commitMutation(label, mutatorFn)`.
+`SafeJSON.State.store.originalData` is the load snapshot. Never assign or mutate it after `loadDataset`. Edit only `workingData`, and only inside `SafeJSON.State.commitMutation(label, fn)`, so Undo/Redo and the Diff Inspector stay accurate.
 
 Before a manual edit, CRUD save, Tree edit, or Search & Replace write, skip the change when `Integrity.isKeyLocked(key, store.lockedFields)` or `Integrity.isPathLocked(path, store.lockedFields)` is true.
 
-Keep JSON types (`string`, `number`, `boolean`, `null`, `array`, `object`) through `Integrity.parseTypedInput`. Keep `store.format` indentation and trailing newline. Export only through `Integrity.runPreExportGate` so stringify → parse, lock tamper checks, and type-drift audits still run.
+Keep JSON types (`string`, `number`, `boolean`, `null`, `array`, `object`) through `Integrity.parseTypedInput`. Keep `store.format` indentation and trailing newline. Do not break the round-trip `JSON.stringify` → `JSON.parse` check in `integrity.js`. Export only through `Integrity.runPreExportGate`.
 
 ```js
 State.commitMutation('Edit record', (root) => {
@@ -36,6 +36,11 @@ State.commitMutation('Edit record', (root) => {
 
 ## Language, access, icons
 
-User-facing text that may be Arabic, Urdu, or mixed script uses `dir="auto"`. Arabic, including harakaat, uses `--font-arabic` (`Amiri`). Urdu uses `--font-urdu` (`Noto Nastaliq Urdu`), via `Integrity.detectScriptClass`.
+User-facing text that may be Arabic, Urdu, or mixed script uses `dir="auto"`. Quranic Arabic, including harakaat, uses `script-arabic` and `--font-arabic` (`Amiri`). Urdu prose uses `script-urdu` and `--font-urdu` (`Noto Nastaliq Urdu`), via `Integrity.detectScriptClass`.
 
-Text and controls meet WCAG AA contrast in both light and dark themes. Icons and SVGs stay geometric or symbolic: no humans, animals, or other living creatures.
+Use the custom properties in `src/styles/main.css`. Do not hardcode raw hex colors. Text and controls meet WCAG AA contrast in both Light and Dark themes. Icons and SVGs stay geometric or symbolic: no humans, animals, or other living creatures.
+
+## Verification before finishing
+
+- Every `$('id')` call in `src/js/app.js` must match an existing `id` in `index.html`.
+- Keep pagination bounded for 6MB+ JSON files. Never render an unbounded DOM list.
