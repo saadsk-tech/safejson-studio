@@ -38,7 +38,7 @@ After load, the status bar shows the file name, size, record count, how many fie
 
 | View | Use it when |
 | --- | --- |
-| **Reader View** | Proofreading. Each record is a card. Arabic uses Amiri, Urdu uses Noto Nastaliq Urdu, and each line picks its own direction. |
+| **Reader View** | Proofreading. Each record is a card. Arabic uses Amiri. Urdu uses Jameel Noori Nastaleeq when that font is installed, and Noto Nastaliq Urdu otherwise. Each line picks its own direction. |
 | **Table View** | Scanning many rows. **Columns** chooses which fields are visible. |
 | **Tree Inspector** | Seeing the real JSON shape. Branches open when you expand them, so a multi-megabyte file does not draw every verse at once. A value can be edited from its tree row. |
 
@@ -138,6 +138,6 @@ Try the 7-ayah sample first if you want to see a locked Arabic field and a block
 
 - The practice sample is 7 ayahs with `id`, `surah_no`, `ayah_no`, and `arabic_text` already locked.
 - A real Quran file with `surahs` and nested `verses` opens as thousands of verse records, with surah names on each card.
-- Arabic with harakaat renders in Amiri. Urdu prose renders in Noto Nastaliq Urdu.
+- Arabic with harakaat renders in Amiri. Urdu prose renders in Jameel Noori Nastaleeq when that font is installed, and in Noto Nastaliq Urdu otherwise.
 - Every edit can be undone until the 60-step history rolls off the oldest step, or until the tab closes.
 - The exported file is the deliverable. Send that file onward. The browser does not store it for the next person.

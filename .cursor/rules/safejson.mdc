@@ -36,7 +36,7 @@ State.commitMutation('Edit record', (root) => {
 
 ## Language, access, icons
 
-User-facing text that may be Arabic, Urdu, or mixed script uses `dir="auto"`. Quranic Arabic, including harakaat, uses `script-arabic` and `--font-arabic` (`Amiri`). Urdu prose uses `script-urdu` and `--font-urdu` (`Noto Nastaliq Urdu`), via `Integrity.detectScriptClass`.
+User-facing text that may be Arabic, Urdu, or mixed script uses `dir="auto"`. Quranic Arabic, including harakaat, uses `script-arabic` and `--font-arabic` (`Amiri`). Urdu prose uses `script-urdu` and `--font-urdu` (`Jameel Noori Nastaleeq` when that font is installed, otherwise `Noto Nastaliq Urdu`), via `Integrity.detectScriptClass`.
 
 Use the custom properties in `src/styles/main.css`. Do not hardcode raw hex colors. Text and controls meet WCAG AA contrast in both Light and Dark themes. Icons and SVGs stay geometric or symbolic: no humans, animals, or other living creatures.
 
