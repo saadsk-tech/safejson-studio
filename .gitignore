@@ -12,3 +12,6 @@ Desktop.ini
 # Local logs & temporary files
 *.log
 node_modules/
+
+# Large real JSON files for local testing (never commit)
+local-tests/
