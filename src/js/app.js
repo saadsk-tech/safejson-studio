@@ -122,8 +122,13 @@
     const field = store.searchField;
     const result = [];
 
+    const meta = State.getActiveCollectionMeta();
     for (let i = 0; i < col.length; i++) {
       const rec = col[i];
+      if (store.scopeParentIndex != null && meta && meta.flatten) {
+        const row = meta._rows && meta._rows[i];
+        if (!row || row.parentIndex !== store.scopeParentIndex) continue;
+      }
       if (!q) {
         result.push({ index: i, record: rec });
         continue;
@@ -150,10 +155,13 @@
   function getModifiedRecordIndices() {
     const set = new Set();
     if (!store.loaded) return set;
-    const colPath = State.getActiveCollectionPath();
-    const origCol = State.getByPath(store.originalData, colPath);
+    const col = State.getActiveCollectionMeta();
     const currCol = State.getActiveCollection();
-    if (!Array.isArray(currCol)) return set;
+    if (!col || !Array.isArray(currCol)) return set;
+    const workingRows = col._rows ? col._rows.slice() : null;
+    const origCol = State.readCollection(store.originalData, col);
+    if (workingRows) col._rows = workingRows;
+    else State.readCollection(store.workingData, col);
 
     for (let i = 0; i < currCol.length; i++) {
       if (!Array.isArray(origCol) || i >= origCol.length) {
@@ -264,15 +272,106 @@
   // ---------------------------------------------------------------------------
   // Render Card / Reader View
   // ---------------------------------------------------------------------------
-  function renderCardValue(val) {
+  function openNestedRecords(recordIndex, fieldKey) {
+    const recordPath = State.getRecordPath(recordIndex);
+    const parentPath = recordPath.slice(0, -1);
+    const parentIndex = recordPath[recordPath.length - 1];
+    const flattenIdx = store.collections.findIndex(
+      (c) => c.flatten && c.flatten.childKey === fieldKey && samePath(c.flatten.parentPath, parentPath)
+    );
+    const exactIdx = store.collections.findIndex(
+      (c) => !c.flatten && samePath(c.path || [], recordPath.concat(fieldKey))
+    );
+    const next = flattenIdx >= 0 ? flattenIdx : exactIdx;
+    if (next < 0) {
+      showToast('This list cannot be opened as records.', 'error');
+      return;
+    }
+    store.activeCollectionIndex = next;
+    store.scopeParentIndex = flattenIdx >= 0 ? parentIndex : null;
+    store.page = 1;
+    store.searchQuery = '';
+    store.visibleColumns = [];
+    const filterInput = $('filter-input');
+    if (filterInput) filterInput.value = '';
+    closeModal('crud-drawer');
+    State.refreshSchema();
+    renderAll();
+  }
+
+  function renderScopeBanner() {
+    if (store.scopeParentIndex == null) return '';
+    const col = State.getActiveCollectionMeta();
+    if (!col || !col.flatten) return '';
+    const parent = State.getByPath(store.workingData, col.flatten.parentPath.concat(store.scopeParentIndex));
+    const surahNo = parent && parent.surah != null ? parent.surah : store.scopeParentIndex + 1;
+    const name = parent && (parent.nameEn || parent.name || '') ;
+    const nameAr = parent && (parent.nameAr || '');
+    return (
+      '<div class="scope-banner">' +
+      '<span>Showing ' +
+      escapeHtml(col.flatten.childKey) +
+      ' in surah ' +
+      escapeHtml(String(surahNo)) +
+      (name ? ' · ' + escapeHtml(String(name)) : '') +
+      (nameAr ? ' · <span class="script-arabic">' + escapeHtml(String(nameAr)) + '</span>' : '') +
+      '</span>' +
+      '<button type="button" class="btn btn-xs btn-ghost" data-clear-scope="1">Show all</button>' +
+      '</div>'
+    );
+  }
+
+  function renderRecordContext(index) {
+    const ctx = State.getRecordContext(index);
+    if (!ctx) return '';
+    const bits = ['Surah ' + escapeHtml(String(ctx.surahNo))];
+    if (ctx.name) bits.push(escapeHtml(String(ctx.name)));
+    if (ctx.nameAr) bits.push('<span class="script-arabic">' + escapeHtml(String(ctx.nameAr)) + '</span>');
+    if (ctx.nameUr) bits.push('<span class="script-urdu">' + escapeHtml(String(ctx.nameUr)) + '</span>');
+    bits.push('item ' + (ctx.childIndex + 1));
+    return '<div class="record-context" dir="auto">' + bits.join(' · ') + '</div>';
+  }
+
+  function renderNestedArraySummary(fieldKey, arr, recordIndex) {
+    const noun = escapeHtml(fieldKey);
+    return (
+      '<div class="array-summary">' +
+      '<span>' +
+      arr.length.toLocaleString() +
+      ' ' +
+      noun +
+      '</span>' +
+      '<button type="button" class="btn btn-xs btn-secondary" data-open-field="' +
+      escapeHtml(fieldKey) +
+      '" data-idx="' +
+      recordIndex +
+      '">Open records</button>' +
+      '</div>'
+    );
+  }
+
+  function renderCardValue(val, fieldKey, recordIndex) {
     const type = Integrity.getValueType(val);
     if (type === 'null') return '<span class="val-null">null</span>';
     if (type === 'boolean') {
       return '<span class="val-bool ' + (val ? 'bool-true' : 'bool-false') + '">' + String(val) + '</span>';
     }
     if (type === 'number') return '<span class="val-num">' + String(val) + '</span>';
+    if (type === 'array' && val.some((item) => item && typeof item === 'object')) {
+      return renderNestedArraySummary(fieldKey || 'items', val, recordIndex);
+    }
     if (type === 'array' || type === 'object') {
-      return '<pre class="val-json">' + escapeHtml(JSON.stringify(val, null, 2)) + '</pre>';
+      const pretty = JSON.stringify(val, null, 2);
+      if (pretty.length > 500) {
+        return (
+          '<div class="array-summary"><span>' +
+          type +
+          ' · ' +
+          pretty.length.toLocaleString() +
+          ' characters</span></div>'
+        );
+      }
+      return '<pre class="val-json">' + escapeHtml(pretty) + '</pre>';
     }
     const scriptCls = Integrity.detectScriptClass(val);
     return (
@@ -297,6 +396,8 @@
         const isMod = modifiedSet.has(index);
         const isObj = record && typeof record === 'object' && !Array.isArray(record);
         const keys = isObj ? Object.keys(record) : [];
+        const ctx = State.getRecordContext(index);
+        const displayNum = ctx ? ctx.childIndex + 1 : index + 1;
 
         const fieldsHtml = isObj
           ? keys
@@ -318,13 +419,13 @@
                   '</span>' +
                   '</div>' +
                   '<div class="card-field-body">' +
-                  renderCardValue(record[k]) +
+                  renderCardValue(record[k], k, index) +
                   '</div>' +
                   '</div>'
                 );
               })
               .join('')
-          : '<div class="card-field"><div class="card-field-body">' + renderCardValue(record) + '</div></div>';
+          : '<div class="card-field"><div class="card-field-body">' + renderCardValue(record, '', index) + '</div></div>';
 
         return (
           '<article class="record-card ' +
@@ -335,8 +436,9 @@
           '<header class="record-card-head">' +
           '<div class="record-title">' +
           '<span class="record-idx">#' +
-          (index + 1) +
+          displayNum +
           '</span>' +
+          renderRecordContext(index) +
           (isObj && record.id !== undefined ? '<span class="record-id">ID: ' + escapeHtml(record.id) + '</span>' : '') +
           (isMod ? '<span class="badge badge-modified">Modified</span>' : '') +
           '</div>' +
@@ -360,7 +462,7 @@
       })
       .join('');
 
-    stage.innerHTML = '<div class="cards-grid">' + html + '</div>';
+    stage.innerHTML = renderScopeBanner() + '<div class="cards-grid">' + html + '</div>';
   }
 
   // ---------------------------------------------------------------------------
@@ -398,8 +500,12 @@
             const val = isObj ? record[c] : record;
             if (val === undefined) return '<td><span class="val-null">—</span></td>';
             if (val === null) return '<td><span class="val-null">null</span></td>';
+            if (Array.isArray(val) && val.some((item) => item && typeof item === 'object')) {
+              return '<td>' + renderNestedArraySummary(c, val, index) + '</td>';
+            }
             if (typeof val === 'object') {
-              return '<td><code class="cell-code">' + escapeHtml(JSON.stringify(val).slice(0, 80)) + '</code></td>';
+              const compact = JSON.stringify(val);
+              return '<td><code class="cell-code">' + escapeHtml(compact.slice(0, 80)) + (compact.length > 80 ? '…' : '') + '</code></td>';
             }
             const str = String(val);
             const scriptCls = Integrity.detectScriptClass(str);
@@ -420,7 +526,7 @@
           (isMod ? 'row-modified' : '') +
           '">' +
           '<td class="col-narrow">' +
-          (index + 1) +
+          ((State.getRecordContext(index) ? State.getRecordContext(index).childIndex : index) + 1) +
           (isMod ? ' <span class="dot-mod" title="Modified"></span>' : '') +
           '</td>' +
           cells +
@@ -438,6 +544,7 @@
       .join('');
 
     stage.innerHTML =
+      renderScopeBanner() +
       '<div class="table-wrap"><table class="data-table"><thead><tr>' +
       headCells +
       '</tr></thead><tbody>' +
@@ -448,6 +555,8 @@
   // ---------------------------------------------------------------------------
   // Render Recursive Tree Inspector
   // ---------------------------------------------------------------------------
+  let activeTreeFilter = null;
+
   function samePath(a, b) {
     if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
     for (let i = 0; i < a.length; i++) {
@@ -466,7 +575,11 @@
       const isCollection = Boolean(
         filter && filter.allowed && type === 'array' && samePath(path, filter.colPath)
       );
-      const visibleKeys = isCollection ? keys.filter((k) => filter.allowed.has(k)) : keys;
+      let visibleKeys = isCollection ? keys.filter((k) => filter.allowed.has(k)) : keys;
+      if (activeTreeFilter && type === 'array' && samePath(path, activeTreeFilter.parentPath)) {
+        visibleKeys = keys.filter((k) => activeTreeFilter.byParent.has(k));
+      }
+      const filteredVerseCount = verseMatchCount(path, keys.length);
       const isMatchRecord = Boolean(
         filter &&
           filter.allowed &&
@@ -474,43 +587,36 @@
           samePath(path.slice(0, -1), filter.colPath) &&
           filter.allowed.has(path[path.length - 1])
       );
-      const isOpen =
-        isCollection || isMatchRecord || depth < 2 || (depth === 2 && visibleKeys.length <= 15);
+      const lazy = depth >= 2 && keys.length > 0;
+      const isOpen = !lazy && (isCollection || isMatchRecord || depth < 2);
       const summary =
         type === 'array'
-          ? isCollection
-            ? 'Array [' + visibleKeys.length + ' of ' + keys.length + ']'
-            : 'Array [' + keys.length + ']'
+          ? filteredVerseCount == null
+            ? 'Array [' + (isCollection || (activeTreeFilter && samePath(path, activeTreeFilter.parentPath)) ? visibleKeys.length + ' of ' + keys.length : keys.length) + ']'
+            : 'Array [' + filteredVerseCount + ' of ' + keys.length + ']'
           : 'Object {' + keys.length + '}';
 
-      // Limit deep huge arrays initially for instant rendering
-      const renderCap = 120;
       let childrenHtml = '';
-      if (isCollection) {
-        childrenHtml +=
-          '<div class="tree-notice">' +
-          (visibleKeys.length
-            ? 'Showing ' + visibleKeys.length + ' of ' + keys.length + ' records that match the filter.'
-            : 'No records match the current filter.') +
-          '</div>';
-      }
-      const limit = Math.min(visibleKeys.length, renderCap);
-      for (let i = 0; i < limit; i++) {
-        const k = visibleKeys[i];
-        childrenHtml += buildTreeNode(node[k], path.concat(k), k, depth + 1, filter);
-      }
-      if (visibleKeys.length > renderCap) {
-        childrenHtml +=
-          '<div class="tree-notice">Showing first ' +
-          renderCap +
-          ' of ' +
-          visibleKeys.length +
-          ' items in Tree Inspector. Use Reader or Table view for full paginated access.</div>';
+      if (!lazy) {
+        if (isCollection) {
+          childrenHtml +=
+            '<div class="tree-notice">' +
+            (visibleKeys.length
+              ? 'Showing ' + visibleKeys.length + ' of ' + keys.length + ' records that match the filter.'
+              : 'No records match the current filter.') +
+            '</div>';
+        }
+        for (let i = 0; i < visibleKeys.length; i++) {
+          const k = visibleKeys[i];
+          childrenHtml += buildTreeNode(node[k], path.concat(k), k, depth + 1, filter);
+        }
       }
 
+      const encodedNode = encodeURIComponent(JSON.stringify(path));
       return (
         '<details class="tree-branch" ' +
         (isOpen ? 'open' : '') +
+        (lazy ? ' data-lazy="1" data-tree-node="' + encodedNode + '" data-depth="' + depth + '"' : '') +
         '>' +
         '<summary class="tree-summary">' +
         '<span class="tree-key">' +
@@ -558,15 +664,79 @@
     );
   }
 
+  function verseMatchCount(path, total) {
+    if (!activeTreeFilter) return null;
+    const spec = activeTreeFilter;
+    if (path.length !== spec.parentPath.length + 2 || path[path.length - 1] !== spec.childKey) return null;
+    for (let i = 0; i < spec.parentPath.length; i++) {
+      if (path[i] !== spec.parentPath[i]) return null;
+    }
+    const allowed = spec.byParent.get(path[spec.parentPath.length]);
+    return allowed ? allowed.size : 0;
+  }
+
+  function syncTreeFilter() {
+    const col = State.getActiveCollectionMeta();
+    const query = store.searchQuery.trim();
+    const scoped = store.scopeParentIndex != null;
+    if (!col || !col.flatten || (!query && !scoped)) {
+      activeTreeFilter = null;
+      return;
+    }
+    State.getActiveCollection();
+    const matches = getFilteredRecords();
+    const byParent = new Map();
+    matches.forEach((row) => {
+      const meta = col._rows && col._rows[row.index];
+      if (!meta) return;
+      if (!byParent.has(meta.parentIndex)) byParent.set(meta.parentIndex, new Set());
+      byParent.get(meta.parentIndex).add(meta.childIndex);
+    });
+    activeTreeFilter = {
+      parentPath: col.flatten.parentPath,
+      childKey: col.flatten.childKey,
+      byParent: byParent,
+    };
+  }
+
+  function renderOpenedTreeChildren(node, path, depth) {
+    const type = Integrity.getValueType(node);
+    if (type !== 'array' && type !== 'object') return '';
+    const keys = type === 'array' ? node.map((_, i) => i) : Object.keys(node);
+    let visible = keys;
+    const matched = verseMatchCount(path, keys.length);
+    if (matched != null) {
+      const allowed = activeTreeFilter.byParent.get(path[activeTreeFilter.parentPath.length]) || new Set();
+      visible = keys.filter((k) => allowed.has(k));
+    }
+    let html = '';
+    if (matched != null) {
+      html +=
+        '<div class="tree-notice">' +
+        (visible.length
+          ? 'Showing ' + visible.length + ' of ' + keys.length + ' records that match the filter.'
+          : 'No records match the current filter.') +
+        '</div>';
+    }
+    for (let i = 0; i < visible.length; i++) {
+      const k = visible[i];
+      html += buildTreeNode(node[k], path.concat(k), k, depth + 1, null);
+    }
+    return html;
+  }
+
   function renderTreeView() {
     const stage = $('view-stage');
     const col = State.getActiveCollection();
     const colPath = State.getActiveCollectionPath();
-    const filtering = Boolean(store.searchQuery.trim()) && Array.isArray(col);
+    const filtering = Boolean(store.searchQuery.trim()) && Array.isArray(col) && !(State.getActiveCollectionMeta() || {}).flatten;
     const filter = filtering
       ? { colPath: colPath, allowed: new Set(getFilteredRecords().map((row) => row.index)) }
       : null;
+    syncTreeFilter();
+    const scope = renderScopeBanner();
     stage.innerHTML =
+      scope +
       '<div class="tree-container">' +
       buildTreeNode(store.workingData, [], '$ (root)', 0, filter) +
       '</div>';
@@ -727,16 +897,33 @@
             escapeHtml(k) +
             '" data-type="null" value="null" disabled>';
         } else if (t === 'object' || t === 'array') {
-          inputHtml =
-            '<textarea class="form-textarea code-textarea" rows="4" data-field-key="' +
-            escapeHtml(k) +
-            '" data-type="' +
-            t +
-            '"' +
-            (locked ? ' disabled' : '') +
-            '>' +
-            escapeHtml(JSON.stringify(val, null, 2)) +
-            '</textarea>';
+          const nestedRecords = t === 'array' && val.some((item) => item && typeof item === 'object');
+          const pretty = JSON.stringify(val, null, 2);
+          if (nestedRecords || pretty.length > 2500) {
+            inputHtml =
+              '<div class="array-summary"><span>' +
+              (Array.isArray(val) ? val.length.toLocaleString() + ' items' : 'Nested object') +
+              ' kept in place. Open the records to edit one row at a time.</span>' +
+              (nestedRecords
+                ? '<button type="button" class="btn btn-xs btn-secondary" data-open-field="' +
+                  escapeHtml(k) +
+                  '" data-idx="' +
+                  editingTarget.recordIndex +
+                  '">Open records</button>'
+                : '') +
+              '</div>';
+          } else {
+            inputHtml =
+              '<textarea class="form-textarea code-textarea" rows="4" data-field-key="' +
+              escapeHtml(k) +
+              '" data-type="' +
+              t +
+              '"' +
+              (locked ? ' disabled' : '') +
+              '>' +
+              escapeHtml(pretty) +
+              '</textarea>';
+          }
         } else {
           const rows = val.length > 90 || val.includes('\n') ? 4 : 2;
           inputHtml =
@@ -790,13 +977,11 @@
         showToast(res.error, 'error');
         return;
       }
-      const colPath = State.getActiveCollectionPath();
       State.commitMutation(
         editingTarget.mode === 'edit' ? 'Edit record #' + (editingTarget.recordIndex + 1) : 'Add record',
         (root) => {
-          const col = State.getByPath(root, colPath);
-          if (editingTarget.mode === 'edit') col[editingTarget.recordIndex] = res.value;
-          else col.push(res.value);
+          if (editingTarget.mode === 'edit') State.replaceRecord(root, editingTarget.recordIndex, res.value);
+          else State.appendRecord(root, res.value);
         }
       );
       closeModal('crud-drawer');
@@ -830,17 +1015,19 @@
       return;
     }
 
-    const colPath = State.getActiveCollectionPath();
+    if (Integrity.hasLockedMutation(editingTarget.draftObj, updatedObj, store.lockedFields)) {
+      showToast('Save blocked. A locked field inside this record would change.', 'error');
+      return;
+    }
+
     if (editingTarget.mode === 'edit') {
       State.commitMutation('Edit record #' + (editingTarget.recordIndex + 1), (root) => {
-        const col = State.getByPath(root, colPath);
-        col[editingTarget.recordIndex] = updatedObj;
+        State.replaceRecord(root, editingTarget.recordIndex, updatedObj);
       });
       showToast('Record #' + (editingTarget.recordIndex + 1) + ' updated.', 'success');
     } else {
       State.commitMutation('Add new record', (root) => {
-        const col = State.getByPath(root, colPath);
-        col.push(updatedObj);
+        State.appendRecord(root, updatedObj);
       });
       showToast('New record added.', 'success');
     }
@@ -1327,6 +1514,7 @@
     // Collection switch
     $('collection-select').addEventListener('change', (e) => {
       store.activeCollectionIndex = Number(e.target.value);
+      store.scopeParentIndex = null;
       store.page = 1;
       store.visibleColumns = [];
       State.refreshSchema();
@@ -1410,29 +1598,51 @@
     });
 
     // Stage delegation (Edit / Duplicate / Delete / Tree Leaf Edit)
+    $('view-stage').addEventListener('toggle', (e) => {
+      const details = e.target;
+      if (!details || !details.classList || !details.classList.contains('tree-branch')) return;
+      if (!details.open || details.getAttribute('data-lazy') !== '1' || details.dataset.loaded === '1') return;
+      const path = JSON.parse(decodeURIComponent(details.getAttribute('data-tree-node')));
+      const depth = Number(details.getAttribute('data-depth'));
+      const node = State.getByPath(store.workingData, path);
+      const box = details.querySelector('.tree-children');
+      if (!box) return;
+      box.innerHTML = renderOpenedTreeChildren(node, path, depth);
+      details.dataset.loaded = '1';
+    });
+
     $('view-stage').addEventListener('click', (e) => {
       const btn = e.target.closest('button');
       if (!btn) return;
 
+      if (btn.hasAttribute('data-clear-scope')) {
+        store.scopeParentIndex = null;
+        store.page = 1;
+        renderAll();
+        return;
+      }
+
+      const openField = btn.getAttribute('data-open-field');
+      if (openField != null) {
+        openNestedRecords(Number(btn.getAttribute('data-idx')), openField);
+        return;
+      }
+
       const action = btn.getAttribute('data-action');
       if (action) {
         const idx = Number(btn.getAttribute('data-idx'));
-        const colPath = State.getActiveCollectionPath();
         if (action === 'edit') {
           openRecordDrawer('edit', idx);
         } else if (action === 'duplicate') {
           State.commitMutation('Duplicate record #' + (idx + 1), (root) => {
-            const col = State.getByPath(root, colPath);
-            const clone = State.deepClone(col[idx]);
-            col.splice(idx + 1, 0, clone);
+            State.duplicateRecord(root, idx);
           });
           renderAll();
           showToast('Duplicated record #' + (idx + 1) + '.', 'success');
         } else if (action === 'delete') {
           if (!window.confirm('Delete record #' + (idx + 1) + '? (You can undo this anytime.)')) return;
           State.commitMutation('Delete record #' + (idx + 1), (root) => {
-            const col = State.getByPath(root, colPath);
-            col.splice(idx, 1);
+            State.deleteRecord(root, idx);
           });
           renderAll();
           showToast('Deleted record #' + (idx + 1) + '.');

@@ -342,6 +342,46 @@
   /**
    * Script detection helpers for Arabic & Urdu typography.
    */
+  /**
+   * True when a locked key differs anywhere inside a record, including keys
+   * nested inside an array or object field.
+   */
+  function hasLockedMutation(before, after, lockedSet) {
+    if (!lockedSet || !lockedSet.size) return false;
+    function walk(a, b) {
+      const aArr = Array.isArray(a);
+      const bArr = Array.isArray(b);
+      if (aArr || bArr) {
+        const len = Math.max(aArr ? a.length : 0, bArr ? b.length : 0);
+        for (let i = 0; i < len; i++) {
+          if (walk(aArr ? a[i] : undefined, bArr ? b[i] : undefined)) return true;
+        }
+        return false;
+      }
+      const aObj = a && typeof a === 'object';
+      const bObj = b && typeof b === 'object';
+      if (aObj || bObj) {
+        const keys = new Set();
+        if (aObj) Object.keys(a).forEach((k) => keys.add(k));
+        if (bObj) Object.keys(b).forEach((k) => keys.add(k));
+        const keyList = Array.from(keys);
+        for (let i = 0; i < keyList.length; i++) {
+          const key = keyList[i];
+          const av = aObj ? a[key] : undefined;
+          const bv = bObj ? b[key] : undefined;
+          if (lockedSet.has(key)) {
+            if (JSON.stringify(av) !== JSON.stringify(bv)) return true;
+          } else if (walk(av, bv)) {
+            return true;
+          }
+        }
+        return false;
+      }
+      return false;
+    }
+    return walk(before, after);
+  }
+
   function detectScriptClass(text) {
     if (typeof text !== 'string' || !text.trim()) return '';
     // Urdu-specific Unicode characters (ٹ ڈ ڑ ں ے ہ ھ ک گ پ چ ژ)
@@ -359,6 +399,7 @@
     getValueType,
     isKeyLocked,
     isPathLocked,
+    hasLockedMutation,
     suggestSensitiveKeys,
     parseTypedInput,
     computeDiff,

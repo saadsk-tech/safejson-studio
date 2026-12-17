@@ -49,29 +49,77 @@
     return { indent: 2, label: '2 spaces', trailingNewline };
   }
 
+  function isRecordObject(value) {
+    return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+  }
+
   /**
-   * Discover array-of-objects collections within the JSON root so the user
-   * can view/edit both top-level arrays and wrapped datasets (e.g. { meta, ayahs: [...] }).
+   * Discover editable collections, including repeated nested arrays such as
+   * surahs[].verses, exposed as one flat record list that still writes back
+   * to the original paths.
    */
   function discoverCollections(root) {
     const collections = [];
+
+    function addFlattened(arr, parentPath, parentLabel) {
+      if (!Array.isArray(arr) || !arr.length) return;
+      const sample = [];
+      const sampleLimit = Math.min(arr.length, 40);
+      for (let i = 0; i < sampleLimit; i++) {
+        if (isRecordObject(arr[i])) sample.push(arr[i]);
+      }
+      if (!sample.length) return;
+      const keyHits = {};
+      sample.forEach((item) => {
+        Object.keys(item).forEach((key) => {
+          const child = item[key];
+          if (Array.isArray(child) && child.some(isRecordObject)) {
+            keyHits[key] = (keyHits[key] || 0) + 1;
+          }
+        });
+      });
+      Object.keys(keyHits).forEach((childKey) => {
+        if (keyHits[childKey] < Math.max(1, Math.ceil(sample.length * 0.6))) return;
+        let count = 0;
+        for (let i = 0; i < arr.length; i++) {
+          const child = arr[i] && arr[i][childKey];
+          if (Array.isArray(child)) count += child.length;
+        }
+        if (!count) return;
+        collections.push({
+          path: parentPath.concat('*', childKey),
+          label: parentLabel + ' → ' + childKey,
+          count: count,
+          flatten: { parentPath: parentPath.slice(), childKey: childKey },
+          _rows: null,
+        });
+      });
+    }
+
+    function addArray(path, label, arr) {
+      collections.push({
+        path: path.slice(),
+        label: label,
+        count: Array.isArray(arr) ? arr.length : 0,
+        flatten: null,
+        _rows: null,
+      });
+      addFlattened(arr, path, label);
+    }
+
     if (Array.isArray(root)) {
-      collections.push({ path: [], label: 'Root Array', count: root.length });
+      addArray([], 'Root Array', root);
       return collections;
     }
     if (root && typeof root === 'object') {
       Object.keys(root).forEach((key) => {
         const val = root[key];
         if (Array.isArray(val)) {
-          collections.push({ path: [key], label: key, count: val.length });
-        } else if (val && typeof val === 'object') {
+          addArray([key], key, val);
+        } else if (isRecordObject(val)) {
           Object.keys(val).forEach((subKey) => {
             if (Array.isArray(val[subKey])) {
-              collections.push({
-                path: [key, subKey],
-                label: key + '.' + subKey,
-                count: val[subKey].length,
-              });
+              addArray([key, subKey], key + '.' + subKey, val[subKey]);
             }
           });
         }
@@ -179,6 +227,7 @@
     pageSize: 25,
     searchQuery: '',
     searchField: '__all__',
+    scopeParentIndex: null,
     visibleColumns: [],
     fontSize: 17,
     theme: 'light',
@@ -186,17 +235,122 @@
     collectionKeys: [],
   };
 
+  function getActiveCollectionMeta() {
+    if (!store.collections.length) return null;
+    return store.collections[store.activeCollectionIndex] || store.collections[0];
+  }
+
+  function readCollection(data, col) {
+    if (!col) return null;
+    if (!col.flatten) return getByPath(data, col.path);
+    const parent = getByPath(data, col.flatten.parentPath);
+    if (!Array.isArray(parent)) {
+      col._rows = [];
+      return [];
+    }
+    const rows = [];
+    const out = [];
+    for (let i = 0; i < parent.length; i++) {
+      const child = parent[i] && parent[i][col.flatten.childKey];
+      if (!Array.isArray(child)) continue;
+      for (let j = 0; j < child.length; j++) {
+        rows.push({ parentIndex: i, childIndex: j });
+        out.push(child[j]);
+      }
+    }
+    col._rows = rows;
+    return out;
+  }
+
+  function refreshCollectionCounts(data) {
+    store.collections.forEach((col) => {
+      const arr = readCollection(data, col);
+      col.count = Array.isArray(arr) ? arr.length : 0;
+    });
+  }
+
   function getActiveCollection() {
     if (!store.loaded) return null;
-    if (!store.collections.length) return null;
-    const col = store.collections[store.activeCollectionIndex] || store.collections[0];
-    return getByPath(store.workingData, col.path);
+    const col = getActiveCollectionMeta();
+    if (!col) return null;
+    return readCollection(store.workingData, col);
   }
 
   function getActiveCollectionPath() {
-    if (!store.collections.length) return [];
-    const col = store.collections[store.activeCollectionIndex] || store.collections[0];
-    return col.path;
+    const col = getActiveCollectionMeta();
+    if (!col) return [];
+    return col.path ? col.path.slice() : [];
+  }
+
+  function getRecordPath(index) {
+    const col = getActiveCollectionMeta();
+    if (!col) return [];
+    if (!col.flatten) return (col.path || []).concat(index);
+    if (!col._rows) readCollection(store.workingData, col);
+    const row = col._rows[index];
+    if (!row) return col.flatten.parentPath.concat(col.flatten.childKey, index);
+    return col.flatten.parentPath.concat(row.parentIndex, col.flatten.childKey, row.childIndex);
+  }
+
+  function getRecordContext(index) {
+    const col = getActiveCollectionMeta();
+    if (!col || !col.flatten) return null;
+    if (!col._rows) readCollection(store.workingData, col);
+    const row = col._rows[index];
+    if (!row) return null;
+    const parent = getByPath(store.workingData, col.flatten.parentPath.concat(row.parentIndex));
+    if (!isRecordObject(parent)) {
+      return { parentIndex: row.parentIndex, childIndex: row.childIndex, surahNo: row.parentIndex + 1, name: '', nameAr: '', nameUr: '' };
+    }
+    const surahNo =
+      parent.surah != null ? parent.surah : parent.surah_no != null ? parent.surah_no : row.parentIndex + 1;
+    return {
+      parentIndex: row.parentIndex,
+      childIndex: row.childIndex,
+      surahNo: surahNo,
+      name: parent.nameEn || parent.name_en || parent.surah_name_en || parent.name || '',
+      nameAr: parent.nameAr || parent.name_ar || parent.surah_name_ar || '',
+      nameUr: parent.nameUr || parent.name_ur || parent.surah_name_ur || '',
+    };
+  }
+
+  function childListForWrite(root, index) {
+    const col = getActiveCollectionMeta();
+    if (!col.flatten) return { list: getByPath(root, col.path), index: index };
+    if (!col._rows) readCollection(store.workingData, col);
+    const row = col._rows[index];
+    const list = getByPath(root, col.flatten.parentPath.concat(row.parentIndex, col.flatten.childKey));
+    return { list: list, index: row.childIndex };
+  }
+
+  function replaceRecord(root, index, value) {
+    const target = childListForWrite(root, index);
+    target.list[target.index] = value;
+  }
+
+  function deleteRecord(root, index) {
+    const target = childListForWrite(root, index);
+    target.list.splice(target.index, 1);
+  }
+
+  function duplicateRecord(root, index) {
+    const target = childListForWrite(root, index);
+    target.list.splice(target.index + 1, 0, deepClone(target.list[target.index]));
+  }
+
+  function appendRecord(root, value) {
+    const col = getActiveCollectionMeta();
+    if (!col.flatten) {
+      getByPath(root, col.path).push(value);
+      return;
+    }
+    const parent = getByPath(root, col.flatten.parentPath);
+    let parentIndex = store.scopeParentIndex;
+    if (parentIndex == null || !parent[parentIndex]) parentIndex = parent.length - 1;
+    if (!Array.isArray(parent[parentIndex][col.flatten.childKey])) {
+      parent[parentIndex][col.flatten.childKey] = [];
+    }
+    parent[parentIndex][col.flatten.childKey].push(value);
   }
 
   function refreshSchema() {
@@ -247,6 +401,7 @@
     store.page = 1;
     store.searchQuery = '';
     store.searchField = '__all__';
+    store.scopeParentIndex = null;
     store.visibleColumns = [];
     store.lockedFields = new Set(Array.isArray(defaultLocks) ? defaultLocks : []);
 
@@ -272,10 +427,7 @@
     }
     store.redoStack = [];
     // Update collection counts
-    store.collections.forEach((c) => {
-      const arr = getByPath(store.workingData, c.path);
-      c.count = Array.isArray(arr) ? arr.length : 0;
-    });
+    refreshCollectionCounts(store.workingData);
     refreshSchema();
   }
 
@@ -288,10 +440,7 @@
       timestamp: Date.now(),
     });
     store.workingData = entry.snapshot;
-    store.collections.forEach((c) => {
-      const arr = getByPath(store.workingData, c.path);
-      c.count = Array.isArray(arr) ? arr.length : 0;
-    });
+    refreshCollectionCounts(store.workingData);
     refreshSchema();
     return entry.label;
   }
@@ -305,10 +454,7 @@
       timestamp: Date.now(),
     });
     store.workingData = entry.snapshot;
-    store.collections.forEach((c) => {
-      const arr = getByPath(store.workingData, c.path);
-      c.count = Array.isArray(arr) ? arr.length : 0;
-    });
+    refreshCollectionCounts(store.workingData);
     refreshSchema();
     return entry.label;
   }
@@ -322,7 +468,15 @@
     deleteByPath,
     formatPath,
     getActiveCollection,
+    getActiveCollectionMeta,
     getActiveCollectionPath,
+    readCollection,
+    getRecordPath,
+    getRecordContext,
+    replaceRecord,
+    deleteRecord,
+    duplicateRecord,
+    appendRecord,
     refreshSchema,
     loadDataset,
     commitMutation,
